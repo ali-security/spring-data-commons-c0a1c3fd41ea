@@ -21,8 +21,13 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.core.MethodParameter;
+import org.springframework.core.SpringProperties;
 import org.springframework.core.convert.support.DefaultConversionService;
 import org.springframework.data.web.ProjectingJackson2HttpMessageConverterUnitTests.SampleInterface;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.bind.support.DefaultDataBinderFactory;
+import org.springframework.web.context.request.ServletWebRequest;
+import org.springframework.web.method.support.ModelAndViewContainer;
 
 /**
  * Unit tests for {@link ProxyingHandlerMethodArgumentResolver}.
@@ -72,8 +77,62 @@ public class ProxyingHandlerMethodArgumentResolverUnitTests {
 		assertThat(resolver.supportsParameter(parameter)).isFalse();
 	}
 
+	@Test // GH-3495
+	void limitsCollectionSizeForDataBinding() throws Exception {
+
+		var request = new MockHttpServletRequest();
+		request.addParameter("names[0]", "Dave");
+		request.addParameter("tags[100000]", "Spring");
+
+		var result = resolve(resolver, request);
+
+		assertThat(result.getNames()).containsExactly("Dave");
+		assertThat(result.getTags()).isNullOrEmpty();
+	}
+
+	@Test // GH-3495
+	void considersCollectionSizeLimitConfiguredViaSpringProperties() throws Exception {
+
+		SpringProperties.setProperty(ProxyingHandlerMethodArgumentResolver.COLLECTION_SIZE_LIMIT_PARAM, "4");
+
+		try {
+
+			var resolver = new ProxyingHandlerMethodArgumentResolver(() -> new DefaultConversionService(), true);
+
+			var request = new MockHttpServletRequest();
+			request.addParameter("names[3]", "Dave");
+			request.addParameter("tags[4]", "Spring");
+
+			var result = resolve(resolver, request);
+
+			assertThat(result.getNames()).hasSize(4).endsWith("Dave");
+			assertThat(result.getTags()).isNullOrEmpty();
+
+		} finally {
+			SpringProperties.setProperty(ProxyingHandlerMethodArgumentResolver.COLLECTION_SIZE_LIMIT_PARAM, null);
+		}
+	}
+
+	private static AnnotatedInterfaceWithCollections resolve(ProxyingHandlerMethodArgumentResolver resolver,
+			MockHttpServletRequest request) throws Exception {
+
+		var method = Controller.class.getMethod("with", AnnotatedInterfaceWithCollections.class);
+		var parameter = new MethodParameter(method, 0);
+
+		return (AnnotatedInterfaceWithCollections) resolver.resolveArgument(parameter, new ModelAndViewContainer(),
+				new ServletWebRequest(request), new DefaultDataBinderFactory(null));
+	}
+
 	@ProjectedPayload
 	interface AnnotatedInterface {}
+
+	@ProjectedPayload
+	interface AnnotatedInterfaceWithCollections {
+
+		List<String> getNames();
+
+		List<String> getTags();
+	}
 
 	interface UnannotatedInterface {}
 
@@ -84,6 +143,8 @@ public class ProxyingHandlerMethodArgumentResolverUnitTests {
 		void with(UnannotatedInterface param);
 
 		void with(SampleInterface param);
+
+		void with(AnnotatedInterfaceWithCollections param);
 
 		void with(List<Object> param);
 	}
